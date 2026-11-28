@@ -233,12 +233,16 @@ public sealed class EventGalleryServiceTests
             ProcessingState = processingState,
             HasImage = image,
             HasThumbnail = thumbnail,
-            HasPlayback = playback,
             PhotoBucket = PhotoBucket,
             ImageObjectKey = image ? ObjectKey(101, "image") : null,
             ImageVersionId = image ? "image-v2" : null,
             ThumbnailObjectKey = thumbnail ? ObjectKey(101, "thumbnail") : null,
-            ThumbnailVersionId = thumbnail ? "thumbnail-v2" : null
+            ThumbnailVersionId = thumbnail ? "thumbnail-v2" : null,
+            PlaybackBucket = playback ? PhotoBucket : null,
+            PlaybackObjectKey = playback ? $"submissions/transcode-output/101/{ProcessingAttempt}/playback.mp4" : null,
+            PlaybackVersionId = playback ? "playback-v2" : null,
+            PlaybackContentType = playback ? "video/mp4" : null,
+            DurationSeconds = playback ? 12m : null
         };
         gallery.Items = [item];
         gallery.Detail = item;
@@ -529,9 +533,9 @@ public sealed class EventGalleryServiceTests
     };
 
     private static GalleryItemModel Text(long recordId) => new(recordId, null, 0, "testimonial", "text",
-        ReceivedAt, "Remetente", null, "Mensagem guardada", null, false, false, false, null);
+        ReceivedAt, "Remetente", null, "Mensagem guardada", null, false, false, null);
 
     private static GalleryItemModel Photo(long recordId, long fileId, short position) =>
         new(recordId, fileId, position, "moment", "photo", ReceivedAt, "Remetente", "Legenda do conjunto", null,
-            "processing", false, false, false, null);
+            "processing", false, false, null);
 }
