@@ -88,7 +88,7 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context, string? m
                 AND (@mediaBucket IS NULL OR o.bucket = @mediaBucket)
                 AND o.version_id ~ '[^[:space:]]' AND o.version_id <> 'null' AND octet_length(o.version_id) <= 1024
                 AND octet_length(o.sha256) = 32
-                AND a.provider_job_id ~ '^[A-Za-z0-9_-]{1,128}$'
+                AND char_length(a.provider_job_id) BETWEEN 1 AND 128 AND a.provider_job_id ~ '^[A-Za-z0-9_-]+$'
                 AND a.output_prefix = 'submissions/transcode-output/' || f.id || '/' || replace(a.request_key::text, '-', '') || '/'
                 AND NOT EXISTS (
                     SELECT 1 FROM scrapbook.processing_attempts AS newer
