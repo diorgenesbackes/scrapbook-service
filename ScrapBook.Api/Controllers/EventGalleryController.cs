@@ -1,7 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
 using ScrapBook.Api.Guards;
+using ScrapBook.Api.Options;
+using ScrapBook.Api.Readers;
 using ScrapBook.Application.Services;
 using ScrapBook.Domain.Exceptions;
+using ScrapBook.Domain.Requests;
 using ScrapBook.Domain.Responses;
 
 namespace ScrapBook.Api.Controllers;
@@ -23,6 +26,21 @@ public sealed class EventGalleryController(EventGalleryService gallery) : Contro
     {
         var account = EventRequestGuard.RequireAccount(HttpContext);
         return await RunWithinBudgetAsync(token => gallery.GetAsync(account, eventId, itemId, token), cancellationToken);
+    }
+
+    [HttpPost("{itemId}/media-access", Name = "grantEventGalleryMediaAccess")]
+    [RequestSizeLimit(1024)]
+    public async Task<GalleryMediaAccessResponse> GrantAsync(string eventId, string itemId,
+        [FromServices] PublicUiOriginOptions ui, [FromServices] IWebHostEnvironment environment,
+        CancellationToken cancellationToken)
+    {
+        var account = EventRequestGuard.RequireAccount(HttpContext);
+        EventRequestGuard.VerifyOrigin(Request, ui, environment);
+        return await RunWithinBudgetAsync(async token =>
+        {
+            var request = await HttpJsonBodyReader.ReadAsync<GalleryMediaAccessRequest>(Request, token);
+            return await gallery.GrantAsync(account, eventId, itemId, request, token);
+        }, cancellationToken);
     }
 
     private static async Task<T> RunWithinBudgetAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)

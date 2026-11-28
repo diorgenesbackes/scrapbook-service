@@ -12,9 +12,11 @@ namespace ScrapBook.UnitTests.ExceptionHandlers;
 public sealed class GlobalExceptionHandlerTests
 {
     [Theory]
-    [InlineData(true, 503, "DEPENDENCY_UNAVAILABLE")]
-    [InlineData(false, 500, "UNEXPECTED_ERROR")]
-    public async Task WritesSafeProblemDetailsAsync(bool databaseFailure, int status, string code)
+    [InlineData("database", 503, "DEPENDENCY_UNAVAILABLE")]
+    [InlineData("signer", 503, "DEPENDENCY_UNAVAILABLE")]
+    [InlineData("variant", 409, "GALLERY_MEDIA_NOT_READY")]
+    [InlineData("unexpected", 500, "UNEXPECTED_ERROR")]
+    public async Task WritesSafeProblemDetailsAsync(string failure, int status, string code)
     {
         var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
         var context = new DefaultHttpContext();
@@ -23,11 +25,19 @@ public sealed class GlobalExceptionHandlerTests
         context.Items[CorrelationMiddleware.HeaderName] = correlation;
         using var body = new MemoryStream();
         context.Response.Body = body;
-        Exception exception = databaseFailure ? new PostgresUnavailableException() : new InvalidOperationException("fixture-secret");
+        var internalError = new InvalidOperationException("fixture-secret");
+        Exception exception = failure switch
+        {
+            "database" => new PostgresUnavailableException(),
+            "signer" => new GalleryMediaSigningUnavailableException(internalError),
+            "variant" => new GalleryMediaNotReadyException(),
+            _ => internalError
+        };
         Assert.True(await handler.TryHandleAsync(context, exception, CancellationToken.None));
         var payload = Encoding.UTF8.GetString(body.ToArray());
         using var json = JsonDocument.Parse(payload);
         Assert.Equal(status, context.Response.StatusCode);
+        Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
         Assert.StartsWith("application/problem+json", context.Response.ContentType);
         Assert.Equal(code, json.RootElement.GetProperty("code").GetString());
         Assert.Equal(correlation, json.RootElement.GetProperty("correlationId").GetGuid());

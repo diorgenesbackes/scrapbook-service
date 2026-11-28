@@ -76,6 +76,7 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         VideoSubmissionDisabledException => (503, "VIDEO_SUBMISSION_DISABLED", "O envio de vídeos está indisponível."),
         AudioSubmissionDisabledException => (503, "AUDIO_SUBMISSION_DISABLED", "O envio de áudios está indisponível."),
         AudioUploadUnavailableException => (409, "UPLOAD_NOT_AVAILABLE", "O envio do áudio está indisponível nesta tentativa."),
+        GalleryMediaNotReadyException => (409, "GALLERY_MEDIA_NOT_READY", "A mídia ainda não está disponível."),
         VideoUploadUnavailableException => (409, "UPLOAD_NOT_AVAILABLE", "O envio do vídeo está indisponível nesta tentativa."),
         PhotoUploadUnavailableException => (409, "UPLOAD_NOT_AVAILABLE", "O envio da foto está indisponível nesta tentativa."),
         SubmissionConsentRequiredException => (409, "SUBMISSION_CONSENT_REQUIRED", "Confirme o aviso para continuar."),
@@ -88,7 +89,8 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         BadHttpRequestException { StatusCode: 413 } => (413, "REQUEST_TOO_LARGE", "Tamanho da solicitação excedido."),
         EventJsonMediaTypeException => (415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."),
         PostgresUnavailableException or PublicEventTimeoutException or InvitationProtectionUnavailableException
-            or SubmissionUnavailableException or PhotoStorageUnavailableException or GalleryTimeoutException or GalleryAccessChangedException =>
+            or SubmissionUnavailableException or PhotoStorageUnavailableException or GalleryTimeoutException
+            or GalleryAccessChangedException or GalleryMediaSigningUnavailableException =>
             (503, "DEPENDENCY_UNAVAILABLE", "Dependência indisponível"),
         _ => (500, "UNEXPECTED_ERROR", "Falha interna")
     };

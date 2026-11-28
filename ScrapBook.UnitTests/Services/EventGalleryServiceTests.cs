@@ -4,17 +4,22 @@ using ScrapBook.Application.Services;
 using ScrapBook.Domain.Entities;
 using ScrapBook.Domain.Exceptions;
 using ScrapBook.Domain.Models;
+using ScrapBook.Domain.Requests;
+using ScrapBook.Domain.Responses;
 
 namespace ScrapBook.UnitTests.Services;
 
 public sealed class EventGalleryServiceTests
 {
+    private const string PhotoBucket = "scrapbook-photos";
+    private const string ProcessingAttempt = "47a30fd4c9314fbb84b6440cd832b9f2";
     private static readonly DateTime ReceivedAt = new DateTime(2033, 2, 22, 15, 26, 41).AddTicks(6_530);
     private readonly EventGalleryAccessRepositoryStub events = new() { Read = () => Event() };
     private readonly EventGalleryRepositoryStub gallery = new();
     private readonly GalleryCursorCodec cursors = new(new EphemeralDataProtectionProvider());
     private readonly EventTestTimeProvider clock = new();
-    private EventGalleryService Service => new(events, gallery, cursors, clock);
+    private readonly GalleryMediaSignerStub signer = new();
+    private EventGalleryService Service => new(events, gallery, cursors, clock, signer);
 
     [Fact]
     public async Task DeniesListAndDetailBeforeReadingGalleryWhenClosed()
@@ -219,7 +224,7 @@ public sealed class EventGalleryServiceTests
     [InlineData("photo", "available", true, true, false, "available")]
     [InlineData("audio", "available", false, false, false, "unavailable")]
     [InlineData("video", "available", false, false, true, "available")]
-    public async Task ShowsMediaStateWithoutIssuingMediaUrls(
+    public async Task ShowsMediaStateAndSignsOnlyAvailablePhotoThumbnails(
         string mediaType, string processingState, bool image, bool thumbnail, bool playback, string expectedState)
     {
         var item = Photo(73, 101, 1) with
@@ -228,7 +233,12 @@ public sealed class EventGalleryServiceTests
             ProcessingState = processingState,
             HasImage = image,
             HasThumbnail = thumbnail,
-            HasPlayback = playback
+            HasPlayback = playback,
+            PhotoBucket = PhotoBucket,
+            ImageObjectKey = image ? ObjectKey(101, "image") : null,
+            ImageVersionId = image ? "image-v2" : null,
+            ThumbnailObjectKey = thumbnail ? ObjectKey(101, "thumbnail") : null,
+            ThumbnailVersionId = thumbnail ? "thumbnail-v2" : null
         };
         gallery.Items = [item];
         gallery.Detail = item;
@@ -238,7 +248,17 @@ public sealed class EventGalleryServiceTests
 
         var listed = Assert.Single(page.Items);
         Assert.Equal(expectedState, listed.State);
-        Assert.Null(listed.Thumbnail);
+        if (mediaType == "photo" && expectedState == "available")
+        {
+            Assert.NotNull(listed.Thumbnail);
+            Assert.Equal(ObjectKey(101, "thumbnail"), Assert.Single(signer.Requests).Media.ObjectKey);
+        }
+        else
+        {
+            Assert.Null(listed.Thumbnail);
+            Assert.Empty(signer.Requests);
+        }
+
         Assert.Equal(expectedState, detail.State);
         Assert.Null(detail.Text);
     }
@@ -261,6 +281,240 @@ public sealed class EventGalleryServiceTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Single(events.Reads);
     }
+
+    [Fact]
+    public async Task ListAsync_SignsThumbnailsForOnlyTheTenReturnedPhotos()
+    {
+        gallery.Items = Enumerable.Range(101, 11).Select(id => AvailablePhoto(id)).ToArray();
+
+        var page = await Service.ListAsync(8, "42", "moment", null, CancellationToken.None);
+
+        Assert.True(page.HasMore);
+        Assert.NotNull(page.NextCursor);
+        Assert.Equal(10, page.Items.Count);
+        Assert.Equal(Enumerable.Range(101, 10).Select(id => ObjectKey(id, "thumbnail")),
+            signer.Requests.Select(request => request.Media.ObjectKey));
+        Assert.All(signer.Requests, request => Assert.Equal("thumbnail-v2", request.Media.VersionId));
+        Assert.All(page.Items, item => Assert.NotNull(item.Thumbnail));
+    }
+
+    [Fact]
+    public async Task ListAsync_KeepsAuthorizedItemsAndCursorWhenSigningFailsPartway()
+    {
+        gallery.Items = Enumerable.Range(101, 11).Select(id => AvailablePhoto(id)).ToArray();
+        signer.Sign = (_, _) => signer.Requests.Count == 1
+            ? Task.FromResult<string?>("https://media.example.test/signed-url")
+            : Task.FromException<string?>(new GalleryMediaSigningUnavailableException());
+
+        var page = await Service.ListAsync(8, "42", null, null, CancellationToken.None);
+
+        Assert.True(page.HasMore);
+        Assert.NotNull(page.NextCursor);
+        Assert.Equal(Enumerable.Range(101, 10).Select(id => $"file-{id}"), page.Items.Select(item => item.Id));
+        Assert.All(page.Items, item =>
+        {
+            Assert.Equal("available", item.State);
+            Assert.Equal("Legenda do conjunto", item.Caption);
+            Assert.Null(item.Thumbnail);
+        });
+    }
+
+    [Theory]
+    [InlineData("image", "image-v2")]
+    [InlineData("thumbnail", "thumbnail-v2")]
+    public async Task GrantAsync_SignsTheExactVariantAndRoundsExpiryDownInUtc(string variant, string version)
+    {
+        gallery.Detail = AvailablePhoto(101);
+        clock.Now = DateTimeOffset.Parse("2033-02-28T00:00:00.9876543-03:00");
+        var expectedExpiry = DateTimeOffset.Parse("2033-02-28T03:02:00Z");
+
+        var response = await Service.GrantAsync(9, "42", "file-101", new GalleryMediaAccessRequest(variant),
+            CancellationToken.None);
+
+        var request = Assert.Single(signer.Requests);
+        Assert.Equal(new GalleryMediaObjectModel(PhotoBucket, ObjectKey(101, variant), version), request.Media);
+        Assert.Equal(expectedExpiry, request.ExpiresAt);
+        Assert.Equal(expectedExpiry, response.ExpiresAt);
+        Assert.Equal(TimeSpan.Zero, response.ExpiresAt.Offset);
+        Assert.Equal("image/jpeg", response.ContentType);
+        Assert.Equal("https://media.example.test/" + ObjectKey(101, variant) + "?versionId=" + version, response.Url);
+        Assert.Equal((42L, 101L, false), Assert.Single(gallery.Finds));
+        Assert.Equal([(9L, 42L), (9L, 42L)], events.Reads);
+    }
+
+    [Fact]
+    public async Task GrantAsync_DoesNotReadOrSignWhenEventIsClosed()
+    {
+        events.Read = () => Event(openingDate: new DateTime(2033, 2, 28));
+        gallery.Detail = AvailablePhoto(101);
+
+        await Assert.ThrowsAsync<EventContentLockedException>(() => GrantImageAsync());
+
+        Assert.Empty(gallery.Finds);
+        Assert.Empty(signer.Requests);
+    }
+
+    [Fact]
+    public async Task GrantAsync_RejectsRenewalAfterMembershipIsRevoked()
+    {
+        gallery.Detail = AvailablePhoto(101);
+        await GrantImageAsync();
+        events.Read = () => null;
+
+        await Assert.ThrowsAsync<EventNotFoundException>(() => GrantImageAsync());
+
+        Assert.Single(gallery.Finds);
+        Assert.Single(signer.Requests);
+    }
+
+    [Fact]
+    public async Task GrantAsync_RejectsAnItemAbsentFromTheAuthorizedEvent()
+    {
+        await Assert.ThrowsAsync<GalleryItemNotFoundException>(() => GrantImageAsync());
+
+        Assert.Equal((42L, 101L, false), Assert.Single(gallery.Finds));
+        Assert.Empty(signer.Requests);
+    }
+
+    [Theory]
+    [InlineData("pending", true, true, "image-v2", "thumbnail-v2")]
+    [InlineData("failed", true, true, "image-v2", "thumbnail-v2")]
+    [InlineData("available", false, true, null, "thumbnail-v2")]
+    [InlineData("available", true, false, "image-v2", null)]
+    [InlineData("available", true, true, null, "thumbnail-v2")]
+    [InlineData("available", true, true, "image-v2", null)]
+    public async Task GrantAsync_RequiresBothVersionedVariantsOfTheActiveProfile(
+        string state, bool hasImage, bool hasThumbnail, string? imageVersion, string? thumbnailVersion)
+    {
+        gallery.Detail = AvailablePhoto(101) with
+        {
+            ProcessingState = state,
+            HasImage = hasImage,
+            HasThumbnail = hasThumbnail,
+            ImageVersionId = imageVersion,
+            ThumbnailVersionId = thumbnailVersion
+        };
+
+        await Assert.ThrowsAsync<GalleryMediaNotReadyException>(() => GrantImageAsync());
+
+        Assert.Empty(signer.Requests);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("original")]
+    [InlineData("playback")]
+    public async Task GrantAsync_RejectsVariantsOutsideThePhotoContract(string? variant)
+    {
+        gallery.Detail = AvailablePhoto(101);
+
+        var error = await Assert.ThrowsAsync<EventRequestValidationException>(() =>
+            Service.GrantAsync(8, "42", "file-101", new GalleryMediaAccessRequest(variant), CancellationToken.None));
+
+        Assert.Equal("variant", error.Field);
+        Assert.Empty(signer.Requests);
+    }
+
+    [Fact]
+    public async Task GrantAsync_ReportsUnavailableSignerAsADependencyFailure()
+    {
+        gallery.Detail = AvailablePhoto(101);
+        signer.Sign = (_, _) => Task.FromException<string?>(new GalleryMediaSigningUnavailableException());
+
+        await Assert.ThrowsAsync<GalleryMediaSigningUnavailableException>(() => GrantImageAsync());
+    }
+
+    [Fact]
+    public async Task GrantAsync_RefusesAnArtifactRejectedByTheSigner()
+    {
+        gallery.Detail = AvailablePhoto(101);
+        signer.Sign = (_, _) => Task.FromResult<string?>(null);
+
+        await Assert.ThrowsAsync<GalleryMediaNotReadyException>(() => GrantImageAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SigningAsync_DiscardsUrlsWhenPolicyClosesBeforeReturningContent(bool list)
+    {
+        gallery.Detail = AvailablePhoto(101);
+        gallery.Items = [gallery.Detail];
+        signer.Sign = (_, _) =>
+        {
+            events.Read = () => Event(openingDate: new DateTime(2033, 2, 28), accessVersion: 2);
+            return Task.FromResult<string?>("https://media.example.test/signed-url");
+        };
+
+        await Assert.ThrowsAsync<EventContentLockedException>(() => list
+            ? Service.ListAsync(8, "42", null, null, CancellationToken.None)
+            : GrantImageAsync());
+
+        Assert.Single(signer.Requests);
+        Assert.Equal([(8L, 42L), (8L, 42L)], events.Reads);
+    }
+
+    [Fact]
+    public async Task GrantAsync_RepeatsTheReadAfterAnOpenPolicyChangeAndUsesOnlyTheCurrentVersion()
+    {
+        gallery.Detail = AvailablePhoto(101);
+        var sign = signer.Sign;
+        signer.Sign = (target, token) =>
+        {
+            events.Read = () => Event(accessVersion: 2);
+            gallery.Detail = AvailablePhoto(101) with { ImageVersionId = "image-v3" };
+            return sign(target, token);
+        };
+
+        var response = await GrantImageAsync();
+
+        Assert.Equal(["image-v2", "image-v3"], signer.Requests.Select(request => request.Media.VersionId));
+        Assert.EndsWith("?versionId=image-v3", response.Url);
+        Assert.Equal(2, gallery.Finds.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SigningAsync_PropagatesCallerCancellationWithoutReturningUrls(bool list)
+    {
+        gallery.Detail = AvailablePhoto(101);
+        gallery.Items = [gallery.Detail];
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        signer.Sign = async (_, token) =>
+        {
+            entered.SetResult(token);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return "https://media.example.test/signed-url";
+        };
+        using var cancellation = new CancellationTokenSource();
+        Task operation = list ? Service.ListAsync(8, "42", null, null, cancellation.Token) : GrantImageAsync(cancellation.Token);
+
+        var passedToken = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+
+        Assert.Equal(cancellation.Token, passedToken);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Single(signer.Requests);
+    }
+
+    private Task<GalleryMediaAccessResponse> GrantImageAsync(CancellationToken cancellationToken = default) =>
+        Service.GrantAsync(8, "42", "file-101", new GalleryMediaAccessRequest("image"), cancellationToken);
+
+    private static GalleryItemModel AvailablePhoto(int fileId) => Photo(73, fileId, 1) with
+    {
+        ProcessingState = "available",
+        HasImage = true,
+        HasThumbnail = true,
+        PhotoBucket = PhotoBucket,
+        ImageObjectKey = ObjectKey(fileId, "image"),
+        ImageVersionId = "image-v2",
+        ThumbnailObjectKey = ObjectKey(fileId, "thumbnail"),
+        ThumbnailVersionId = "thumbnail-v2"
+    };
+
+    private static string ObjectKey(int fileId, string variant) =>
+        $"submissions/derived/{fileId}/{ProcessingAttempt}/{variant}.jpg";
 
     private static EventEntity Event(DateTime? openingDate = null, long accessVersion = 1) => new()
     {
