@@ -54,12 +54,18 @@ public sealed class EventGalleryService(
     {
         var id = EventService.ParseEventId(eventId);
         var (item, isText) = ParseItemId(itemId);
-        var variant = request.Variant is "thumbnail" or "image" ? request.Variant
+        var variant = request.Variant is "thumbnail" or "image" or "playback" ? request.Variant
             : throw new EventRequestValidationException("variant");
         return ReadAuthorizedAsync(accountId, id, async token =>
         {
             var row = await gallery.FindAsync(id, item, isText, token) ?? throw new GalleryItemNotFoundException();
-            if (row.MediaType != "photo")
+            var variantMatches = row.MediaType switch
+            {
+                "photo" => variant is "thumbnail" or "image",
+                "audio" or "video" => variant == "playback",
+                _ => false
+            };
+            if (!variantMatches)
             {
                 throw new EventRequestValidationException("variant");
             }
@@ -69,7 +75,10 @@ public sealed class EventGalleryService(
                 throw new GalleryMediaNotReadyException();
             }
 
-            return await SignPhotoAsync(row, variant, token) ?? throw new GalleryMediaNotReadyException();
+            var access = variant == "playback"
+                ? await SignAsync(PlaybackObject(row), row.PlaybackContentType, token)
+                : await SignPhotoAsync(row, variant, token);
+            return access ?? throw new GalleryMediaNotReadyException();
         }, cancellationToken);
     }
 
@@ -82,7 +91,7 @@ public sealed class EventGalleryService(
             token => gallery.FindAsync(id, item, isText, token), cancellationToken) ?? throw new GalleryItemNotFoundException();
 
         var state = DescribeState(row);
-        var duration = state == Available && row.HasPlayback && row.MediaType is "audio" or "video"
+        var duration = state == Available && row.MediaType is "audio" or "video"
             ? row.DurationSeconds : null;
         return new GalleryItemResponse(ItemId(row), Decimal(row.RecordId), row.Category, row.MediaType,
             FormatCivil(row.ReceivedAt), row.SenderName, row.Caption, state, isText ? row.Text : null, duration);
@@ -165,21 +174,52 @@ public sealed class EventGalleryService(
         return items;
     }
 
-    private async Task<GalleryMediaAccessResponse?> SignPhotoAsync(
+    private Task<GalleryMediaAccessResponse?> SignPhotoAsync(
         GalleryItemModel row, string variant, CancellationToken cancellationToken)
     {
-        if (row is not { PhotoBucket: { } bucket, ImageObjectKey: { } image, ImageVersionId: { } imageVersion,
-            ThumbnailObjectKey: { } thumbnail, ThumbnailVersionId: { } thumbnailVersion })
+        if (row is not
+            {
+                PhotoBucket: { } bucket, ImageObjectKey: { } image, ImageVersionId: { } imageVersion,
+                ThumbnailObjectKey: { } thumbnail, ThumbnailVersionId: { } thumbnailVersion
+            })
         {
-            return null;
+            return Task.FromResult<GalleryMediaAccessResponse?>(null);
         }
 
         var target = variant == "image" ? new GalleryMediaObjectModel(bucket, image, imageVersion)
             : new GalleryMediaObjectModel(bucket, thumbnail, thumbnailVersion);
+        return SignAsync(target, "image/jpeg", cancellationToken);
+    }
+
+    private async Task<GalleryMediaAccessResponse?> SignAsync(
+        GalleryMediaObjectModel? target, string? contentType, CancellationToken cancellationToken)
+    {
+        if (target is null || contentType is null)
+        {
+            return null;
+        }
+
         var activeSigner = signer ?? throw new GalleryMediaSigningUnavailableException();
         var expiresAt = DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().AddSeconds(MediaAccessSeconds).ToUnixTimeSeconds());
         var url = await activeSigner.SignAsync(target, expiresAt, cancellationToken);
-        return url is null ? null : new GalleryMediaAccessResponse(url, expiresAt, "image/jpeg");
+        return url is null ? null : new GalleryMediaAccessResponse(url, expiresAt, contentType);
+    }
+
+    private static GalleryMediaObjectModel? PlaybackObject(GalleryItemModel row)
+    {
+        if (row is not
+            {
+                PlaybackBucket: { Length: > 0 } bucket, PlaybackObjectKey: { Length: > 0 } key,
+                PlaybackVersionId: { } version
+            }
+            || !MediaConfirmationService.IsVersioned(version)
+            || row is not ({ MediaType: "audio", PlaybackContentType: "audio/mp4" }
+                or { MediaType: "video", PlaybackContentType: "video/mp4" }))
+        {
+            return null;
+        }
+
+        return new GalleryMediaObjectModel(bucket, key, version);
     }
 
     private static GalleryPageItemResponse RepresentPageItem(GalleryItemModel row) =>
@@ -195,7 +235,7 @@ public sealed class EventGalleryService(
 
         if (row.ProcessingState == Available)
         {
-            var ready = row.MediaType == "photo" ? row.HasImage && row.HasThumbnail : row.HasPlayback;
+            var ready = row.MediaType == "photo" ? row.HasImage && row.HasThumbnail : PlaybackObject(row) is not null;
             if (ready)
             {
                 return Available;

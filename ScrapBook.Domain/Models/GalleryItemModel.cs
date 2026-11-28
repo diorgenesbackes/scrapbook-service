@@ -13,7 +13,6 @@ public sealed record GalleryItemModel(
     string? ProcessingState,
     bool HasImage,
     bool HasThumbnail,
-    bool HasPlayback,
     decimal? DurationSeconds)
 {
     public string? PhotoBucket { get; init; }
@@ -21,4 +20,8 @@ public sealed record GalleryItemModel(
     public string? ImageVersionId { get; init; }
     public string? ThumbnailObjectKey { get; init; }
     public string? ThumbnailVersionId { get; init; }
+    public string? PlaybackBucket { get; init; }
+    public string? PlaybackObjectKey { get; init; }
+    public string? PlaybackVersionId { get; init; }
+    public string? PlaybackContentType { get; init; }
 }
