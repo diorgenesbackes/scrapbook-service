@@ -127,7 +127,9 @@ builder.Services.AddDbContext<ScrapBookDbContext>(options => options.UseNpgsql(d
 builder.Services.AddScoped<IPostgresReadinessProbe, EfPostgresReadinessProbe>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IEventCursorCodec, EventCursorCodec>();
+builder.Services.AddSingleton<IGalleryCursorCodec, GalleryCursorCodec>();
 builder.Services.AddScoped<IEventRepository, EventRepository>();
+builder.Services.AddScoped<IEventGalleryRepository, EventGalleryRepository>();
 builder.Services.AddScoped<IEventWriteRepository, EventWriteRepository>();
 builder.Services.AddScoped<IInvitationRepository, InvitationRepository>();
 builder.Services.AddScoped<ISubmissionRepository, SubmissionRepository>();
@@ -277,6 +279,7 @@ builder.Services.AddScoped<EventOpeningService>();
 builder.Services.AddScoped<EventDetailsService>();
 builder.Services.AddScoped<PublicEventService>();
 builder.Services.AddScoped<EventService>();
+builder.Services.AddScoped<EventGalleryService>();
 builder.Services.AddAuthentication(DevelopmentIdentityAuthenticationHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, DevelopmentIdentityAuthenticationHandler>(
         DevelopmentIdentityAuthenticationHandler.SchemeName, _ => { });

@@ -57,9 +57,11 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
     {
         EventRequestValidationException => (400, "REQUEST_VALIDATION_FAILED", "Confira os campos destacados antes de salvar."),
         EventIdentityRequiredException => (401, "IDENTITY_AUTHENTICATION_REQUIRED", "Sua sessão terminou. Entre novamente."),
+        EventContentLockedException => (403, "EVENT_CONTENT_LOCKED", "As lembranças estarão disponíveis na data de abertura."),
         EventOriginRejectedException => (403, "REQUEST_ORIGIN_REJECTED", "Origem da solicitação recusada."),
         InvitationAccountUnconfirmedException => (403, "INVITATION_ACCOUNT_UNCONFIRMED", "Confirme seu e-mail para aceitar o convite."),
         EventNotFoundException => (404, "RESOURCE_NOT_FOUND", "Evento indisponível para esta conta."),
+        GalleryItemNotFoundException => (404, "RESOURCE_NOT_FOUND", "Lembrança indisponível."),
         PublicEventNotFoundException => (404, "RESOURCE_NOT_FOUND", "Evento indisponível."),
         InvitationNotFoundException => (404, "RESOURCE_NOT_FOUND", "Este convite não está mais disponível. Solicite um novo."),
         EventStructuralLockedException => (409, "EVENT_LOCKED", "As informações deste evento estão travadas."),
@@ -85,7 +87,8 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         InvitationAccountAlreadyLinkedException => (409, "INVITATION_ACCOUNT_ALREADY_LINKED", "Você já é responsável por este evento."),
         BadHttpRequestException { StatusCode: 413 } => (413, "REQUEST_TOO_LARGE", "Tamanho da solicitação excedido."),
         EventJsonMediaTypeException => (415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."),
-        PostgresUnavailableException or PublicEventTimeoutException or InvitationProtectionUnavailableException or SubmissionUnavailableException or PhotoStorageUnavailableException =>
+        PostgresUnavailableException or PublicEventTimeoutException or InvitationProtectionUnavailableException
+            or SubmissionUnavailableException or PhotoStorageUnavailableException or GalleryTimeoutException or GalleryAccessChangedException =>
             (503, "DEPENDENCY_UNAVAILABLE", "Dependência indisponível"),
         _ => (500, "UNEXPECTED_ERROR", "Falha interna")
     };
