@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using ScrapBook.Api.Diagnostics;
 using ScrapBook.Api.Middlewares;
 using ScrapBook.Domain.Exceptions;
 
@@ -16,6 +17,11 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         }
 
         var (status, code, title) = Describe(exception);
+        if (exception is GalleryTimeoutException)
+        {
+            GalleryRequestTelemetry.MarkTimeout(httpContext);
+        }
+
         var correlation = CorrelationMiddleware.GetCorrelation(httpContext);
         if (status >= 500)
         {
