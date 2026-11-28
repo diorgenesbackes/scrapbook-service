@@ -3,7 +3,9 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging.Abstractions;
+using ScrapBook.Api.ExceptionHandlers;
 using ScrapBook.Api.Middlewares;
+using ScrapBook.Domain.Exceptions;
 
 namespace ScrapBook.UnitTests.Middlewares;
 
@@ -43,6 +45,35 @@ public sealed class GalleryRequestTelemetryTests
         Assert.Equal(status == 200 ? "application/json" : "application/problem+json", context.Response.ContentType);
         Assert.Equal("no-store", context.Response.Headers.CacheControl);
         Assert.Equal(originalBody, Encoding.UTF8.GetString(body.ToArray()));
+    }
+
+    [Theory]
+    [InlineData(true, false, "timeout")]
+    [InlineData(false, false, "failure")]
+    [InlineData(true, true, "client_aborted")]
+    public async Task DistinguishesHandledTimeoutFromOtherServiceFailuresAndCancellationAsync(
+        bool timeout, bool abort, string outcome)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var context = CreateContext("GET", "listEventGallery");
+        context.RequestAborted = cancellation.Token;
+        await using var body = new MemoryStream();
+        context.Response.Body = body;
+        var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
+        Exception cause = timeout
+            ? new GalleryTimeoutException(new TimeoutException("private-detail"))
+            : new PostgresUnavailableException();
+        var middleware = new CorrelationMiddleware(async current =>
+        {
+            Assert.True(await handler.TryHandleAsync(current, cause, current.RequestAborted));
+            if (abort) cancellation.Cancel();
+        }, NullLogger<CorrelationMiddleware>.Instance);
+
+        await ObserveMetricsAsync(() => middleware.InvokeAsync(context), "page", outcome);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+        Assert.Contains("DEPENDENCY_UNAVAILABLE", Encoding.UTF8.GetString(body.ToArray()));
+        Assert.DoesNotContain("private-detail", Encoding.UTF8.GetString(body.ToArray()));
     }
 
     [Theory]

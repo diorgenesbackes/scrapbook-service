@@ -6,6 +6,7 @@ namespace ScrapBook.Api.Diagnostics;
 internal static class GalleryRequestTelemetry
 {
     private const string Grant = "grant";
+    private static readonly object TimeoutKey = new();
     private static readonly Meter Meter = new("ScrapBook.Gallery");
     private static readonly Counter<long> Requests = Meter.CreateCounter<long>("scrapbook.gallery.requests", "{request}");
     private static readonly Histogram<double> Duration = Meter.CreateHistogram<double>("scrapbook.gallery.duration", "s",
@@ -20,15 +21,21 @@ internal static class GalleryRequestTelemetry
             _ => null
         };
 
-    public static void Record(string operation, int status, bool completed, bool aborted, TimeSpan elapsed)
+    public static void MarkTimeout(HttpContext context) => context.Items[TimeoutKey] = true;
+
+    public static bool IsTimeout(HttpContext context) => context.Items.ContainsKey(TimeoutKey);
+
+    public static void Record(string operation, int status, bool completed, bool aborted, bool timedOut, TimeSpan elapsed)
     {
-        var outcome = (aborted, completed, status) switch
+        var outcome = (aborted, completed, timedOut, status) switch
         {
-            (true, _, _) => "client_aborted",
-            (_, false, _) or (_, _, >= 500) => "failure",
-            (_, _, 401 or 403 or 404) => "denied",
-            (_, _, >= 400) => "rejected",
-            (_, _, >= 200 and < 300) when operation == Grant => "issued",
+            (true, _, _, _) => "client_aborted",
+            (_, false, _, _) => "failure",
+            (_, _, true, _) => "timeout",
+            (_, _, _, >= 500) => "failure",
+            (_, _, _, 401 or 403 or 404) => "denied",
+            (_, _, _, >= 400) => "rejected",
+            (_, _, _, >= 200 and < 300) when operation == Grant => "issued",
             _ => "success"
         };
         var tags = new TagList { { "operation", operation }, { "outcome", outcome } };

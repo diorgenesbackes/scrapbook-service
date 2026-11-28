@@ -51,9 +51,10 @@ public sealed partial class CorrelationMiddleware(RequestDelegate next, ILogger<
             var elapsed = Stopwatch.GetElapsedTime(started);
             var aborted = context.RequestAborted.IsCancellationRequested;
             var status = context.Response.StatusCode;
+            var timedOut = galleryOperation is not null && GalleryRequestTelemetry.IsTimeout(context);
             if (galleryOperation is not null)
             {
-                GalleryRequestTelemetry.Record(galleryOperation, status, completed, aborted, elapsed);
+                GalleryRequestTelemetry.Record(galleryOperation, status, completed, aborted, timedOut, elapsed);
             }
 
             if (aborted)
@@ -64,6 +65,7 @@ public sealed partial class CorrelationMiddleware(RequestDelegate next, ILogger<
             {
                 var outcome = status switch
                 {
+                    >= 500 when completed && timedOut => "timeout",
                     >= 500 => "failure",
                     >= 400 => "rejected",
                     _ => "success"
