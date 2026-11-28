@@ -84,7 +84,8 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context, string? m
             WHERE f.kind IN ('audio', 'video') AND f.processing_state = 'available'
                 AND v.file_variants_files_id = f.id AND v.profile_version = f.profile_version
                 AND v.kind = 'playback' AND v.state = 'ready' AND v.ready_at IS NOT NULL
-                AND v.location_removed IS TRUE AND v.duration > 0 AND v.duration <> 'NaN'::numeric
+                AND v.location_removed IS TRUE
+                AND (v.duration IS NULL OR (v.duration > 0 AND v.duration <> 'NaN'::numeric))
                 AND (@mediaBucket IS NULL OR o.bucket = @mediaBucket)
                 AND o.version_id ~ '[^[:space:]]' AND o.version_id <> 'null' AND octet_length(o.version_id) <= 1024
                 AND octet_length(o.sha256) = 32
