@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ScrapBook.Api.Diagnostics;
 
 namespace ScrapBook.Api.Middlewares;
 
@@ -19,12 +20,14 @@ public sealed partial class CorrelationMiddleware(RequestDelegate next, ILogger<
         });
 
         var started = Stopwatch.GetTimestamp();
-        var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "unmatched";
+        var endpoint = context.GetEndpoint();
+        var route = (endpoint as RouteEndpoint)?.RoutePattern.RawText ?? "unmatched";
         var method = context.Request.Method switch
         {
             "GET" or "HEAD" or "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS" => context.Request.Method,
             _ => "OTHER"
         };
+        var galleryOperation = GalleryRequestTelemetry.GetOperation(endpoint, context.Request.Method);
         var activity = Activity.Current;
         using var scope = logger.BeginScope(new Dictionary<string, object?>
         {
@@ -37,27 +40,35 @@ public sealed partial class CorrelationMiddleware(RequestDelegate next, ILogger<
             ["httpMethod"] = method
         });
 
+        var completed = false;
         try
         {
             await next(context);
+            completed = true;
         }
         finally
         {
-            var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            if (context.RequestAborted.IsCancellationRequested)
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            var aborted = context.RequestAborted.IsCancellationRequested;
+            var status = context.Response.StatusCode;
+            if (galleryOperation is not null)
             {
-                LogAborted(logger, elapsed, "client_aborted");
+                GalleryRequestTelemetry.Record(galleryOperation, status, completed, aborted, elapsed);
+            }
+
+            if (aborted)
+            {
+                LogAborted(logger, elapsed.TotalMilliseconds, "client_aborted");
             }
             else
             {
-                var status = context.Response.StatusCode;
                 var outcome = status switch
                 {
                     >= 500 => "failure",
                     >= 400 => "rejected",
                     _ => "success"
                 };
-                LogCompleted(logger, status, elapsed, outcome);
+                LogCompleted(logger, status, elapsed.TotalMilliseconds, outcome);
             }
         }
     }
