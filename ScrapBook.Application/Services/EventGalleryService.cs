@@ -1,16 +1,20 @@
 using System.Diagnostics.Metrics;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using ScrapBook.Domain.Exceptions;
 using ScrapBook.Domain.Interfaces;
 using ScrapBook.Domain.Models;
+using ScrapBook.Domain.Requests;
 using ScrapBook.Domain.Responses;
 
 namespace ScrapBook.Application.Services;
 
 public sealed class EventGalleryService(
-    IEventRepository events, IEventGalleryRepository gallery, IGalleryCursorCodec cursors, TimeProvider clock)
+    IEventRepository events, IEventGalleryRepository gallery, IGalleryCursorCodec cursors, TimeProvider clock,
+    IGalleryMediaSigner? signer = null)
 {
     private const int PageSize = 10;
+    private const int MediaAccessSeconds = 120;
     private const string Available = "available";
     private const string Unavailable = "unavailable";
     private static readonly Meter Meter = new("ScrapBook.Gallery");
@@ -30,18 +34,43 @@ public sealed class EventGalleryService(
         var after = cursor is null ? null
             : cursors.Decode(cursor, accountId, id, normalized) ?? throw new EventRequestValidationException("cursor");
         var category = normalized == "all" ? null : normalized;
-        var rows = await ReadAuthorizedAsync(accountId, id,
-            token => gallery.ListAsync(id, category, after, PageSize + 1, token), cancellationToken);
-
-        var items = rows.Take(PageSize).Select(RepresentPageItem).ToArray();
-        if (rows.Count <= PageSize)
+        return await ReadAuthorizedAsync(accountId, id, async token =>
         {
-            return new EventGalleryPageResponse(items, null, false);
-        }
+            var rows = await gallery.ListAsync(id, category, after, PageSize + 1, token);
+            var items = await PreparePageItemsAsync(rows, token);
+            if (rows.Count <= PageSize)
+            {
+                return new EventGalleryPageResponse(items, null, false);
+            }
 
-        var last = rows[PageSize - 1];
-        var next = cursors.Encode(accountId, id, normalized, new(last.ReceivedAt, last.RecordId, last.Position));
-        return new EventGalleryPageResponse(items, next, true);
+            var last = rows[PageSize - 1];
+            var next = cursors.Encode(accountId, id, normalized, new(last.ReceivedAt, last.RecordId, last.Position));
+            return new EventGalleryPageResponse(items, next, true);
+        }, cancellationToken);
+    }
+
+    public Task<GalleryMediaAccessResponse> GrantAsync(
+        long accountId, string eventId, string itemId, GalleryMediaAccessRequest request, CancellationToken cancellationToken)
+    {
+        var id = EventService.ParseEventId(eventId);
+        var (item, isText) = ParseItemId(itemId);
+        var variant = request.Variant is "thumbnail" or "image" ? request.Variant
+            : throw new EventRequestValidationException("variant");
+        return ReadAuthorizedAsync(accountId, id, async token =>
+        {
+            var row = await gallery.FindAsync(id, item, isText, token) ?? throw new GalleryItemNotFoundException();
+            if (row.MediaType != "photo")
+            {
+                throw new EventRequestValidationException("variant");
+            }
+
+            if (DescribeState(row) != Available)
+            {
+                throw new GalleryMediaNotReadyException();
+            }
+
+            return await SignPhotoAsync(row, variant, token) ?? throw new GalleryMediaNotReadyException();
+        }, cancellationToken);
     }
 
     public async Task<GalleryItemResponse> GetAsync(
@@ -65,11 +94,23 @@ public sealed class EventGalleryService(
         var initial = await RequireOpenAsync(accountId, eventId, cancellationToken);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var result = await read(cancellationToken);
+            T result = default!;
+            ExceptionDispatchInfo? failure = null;
+            try
+            {
+                result = await read(cancellationToken);
+            }
+            catch (Exception error) when (error is GalleryItemNotFoundException or EventRequestValidationException
+                or GalleryMediaNotReadyException or GalleryMediaSigningUnavailableException)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+            }
+
             var current = await RequireOpenAsync(accountId, eventId, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (current == initial)
             {
+                failure?.Throw();
                 return result;
             }
 
@@ -88,6 +129,57 @@ public sealed class EventGalleryService(
         }
 
         return item.AccessVersion;
+    }
+
+    private async Task<GalleryPageItemResponse[]> PreparePageItemsAsync(
+        IReadOnlyList<GalleryItemModel> rows, CancellationToken cancellationToken)
+    {
+        var items = rows.Take(PageSize).Select(RepresentPageItem).ToArray();
+        if (signer is null)
+        {
+            return items;
+        }
+
+        var thumbnails = new GalleryThumbnailResponse?[items.Length];
+        try
+        {
+            for (var index = 0; index < items.Length; index++)
+            {
+                if (items[index] is { MediaType: "photo", State: Available } &&
+                    await SignPhotoAsync(rows[index], "thumbnail", cancellationToken) is { } access)
+                {
+                    thumbnails[index] = new GalleryThumbnailResponse(access.Url, access.ExpiresAt);
+                }
+            }
+        }
+        catch (GalleryMediaSigningUnavailableException)
+        {
+            return items;
+        }
+
+        for (var index = 0; index < items.Length; index++)
+        {
+            items[index] = items[index] with { Thumbnail = thumbnails[index] };
+        }
+
+        return items;
+    }
+
+    private async Task<GalleryMediaAccessResponse?> SignPhotoAsync(
+        GalleryItemModel row, string variant, CancellationToken cancellationToken)
+    {
+        if (row is not { PhotoBucket: { } bucket, ImageObjectKey: { } image, ImageVersionId: { } imageVersion,
+            ThumbnailObjectKey: { } thumbnail, ThumbnailVersionId: { } thumbnailVersion })
+        {
+            return null;
+        }
+
+        var target = variant == "image" ? new GalleryMediaObjectModel(bucket, image, imageVersion)
+            : new GalleryMediaObjectModel(bucket, thumbnail, thumbnailVersion);
+        var activeSigner = signer ?? throw new GalleryMediaSigningUnavailableException();
+        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().AddSeconds(MediaAccessSeconds).ToUnixTimeSeconds());
+        var url = await activeSigner.SignAsync(target, expiresAt, cancellationToken);
+        return url is null ? null : new GalleryMediaAccessResponse(url, expiresAt, "image/jpeg");
     }
 
     private static GalleryPageItemResponse RepresentPageItem(GalleryItemModel row) =>
