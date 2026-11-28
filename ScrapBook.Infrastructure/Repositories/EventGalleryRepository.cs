@@ -26,15 +26,16 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context, string? m
             r.sender_name AS "SenderName", r.caption AS "Caption", item.message AS "Text",
             f.processing_state AS "ProcessingState",
             pair.photo_bucket IS NOT NULL AS "HasImage", pair.photo_bucket IS NOT NULL AS "HasThumbnail",
-            COALESCE(ready.playback, FALSE) AS "HasPlayback", ready.duration AS "DurationSeconds",
+            playback.duration AS "DurationSeconds",
             pair.photo_bucket AS "PhotoBucket", pair.image_key AS "ImageObjectKey", pair.image_version AS "ImageVersionId",
-            pair.thumbnail_key AS "ThumbnailObjectKey", pair.thumbnail_version AS "ThumbnailVersionId"
+            pair.thumbnail_key AS "ThumbnailObjectKey", pair.thumbnail_version AS "ThumbnailVersionId",
+            playback.bucket AS "PlaybackBucket", playback.object_key AS "PlaybackObjectKey",
+            playback.version_id AS "PlaybackVersionId", playback.media_type AS "PlaybackContentType"
         FROM selected_items AS item
         JOIN scrapbook.records AS r ON r.id = item.record_id
         LEFT JOIN scrapbook.files AS f ON f.id = item.file_id
         LEFT JOIN LATERAL (
-            SELECT bool_or(v.kind = 'playback') AS playback, max(v.duration) FILTER (WHERE v.kind = 'playback') AS duration,
-                count(*) FILTER (WHERE photo.approved) AS photo_count,
+            SELECT count(*) FILTER (WHERE photo.approved) AS photo_count,
                 count(DISTINCT a.id) FILTER (WHERE photo.approved) AS photo_attempts,
                 count(DISTINCT o.bucket) FILTER (WHERE photo.approved) AS photo_buckets,
                 min(o.bucket) FILTER (WHERE photo.approved) AS photo_bucket,
@@ -50,7 +51,7 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context, string? m
             JOIN scrapbook.processing_jobs AS j ON j.id = a.processing_attempts_processing_jobs_id
                 AND j.processing_jobs_files_id = f.id AND j.profile_version = v.profile_version AND j.state = 'completed'
             CROSS JOIN LATERAL (
-                SELECT f.kind = 'photo' AND j.kind = 'photo_prepare' AND a.provider = 'local'
+                SELECT j.kind = 'photo_prepare' AND a.provider = 'local'
                     AND v.kind IN ('image', 'thumbnail') AND v.media_type = 'image/jpeg'
                     AND a.output_prefix = 'submissions/derived/' || f.id || '/' || replace(a.request_key::text, '-', '') || '/'
                     AND o.object_key = a.output_prefix || v.kind || '.jpg'
@@ -61,15 +62,49 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context, string? m
                         WHERE newer.processing_attempts_processing_jobs_id = j.id AND newer.number > a.number
                     ) AS approved
             ) AS photo
-            WHERE f.processing_state = 'available' AND v.file_variants_files_id = f.id
+            WHERE f.kind = 'photo' AND f.processing_state = 'available' AND v.file_variants_files_id = f.id
                 AND v.profile_version = f.profile_version AND v.state = 'ready' AND v.ready_at IS NOT NULL
                 AND v.media_type IS NOT NULL AND nullif(btrim(o.version_id), '') IS NOT NULL AND o.version_id <> 'null'
-                AND (f.kind = 'photo' AND v.kind IN ('image', 'thumbnail') OR f.kind <> 'photo' AND v.kind = 'playback')
+                AND v.kind IN ('image', 'thumbnail')
         ) AS ready ON TRUE
         LEFT JOIN LATERAL (
             SELECT ready.photo_bucket, ready.image_key, ready.image_version, ready.thumbnail_key, ready.thumbnail_version
             WHERE ready.photo_count = 2 AND ready.photo_attempts = 1 AND ready.photo_buckets = 1
         ) AS pair ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT o.bucket, o.object_key, o.version_id, v.media_type, v.duration
+            FROM scrapbook.file_variants AS v
+            JOIN scrapbook.storage_objects AS o ON o.id = v.file_variants_storage_objects_id
+                AND o.storage_objects_files_id = f.id AND o.kind = 'derived' AND o.state = 'stored'
+            JOIN scrapbook.processing_attempts AS a ON a.id = o.storage_objects_processing_attempts_id
+                AND a.processing_attempts_files_id = f.id AND a.state = 'succeeded' AND a.provider = 'mediaconvert'
+            JOIN scrapbook.processing_jobs AS j ON j.id = a.processing_attempts_processing_jobs_id
+                AND j.processing_jobs_files_id = f.id AND j.profile_version = v.profile_version
+                AND j.kind = 'av_transcode' AND j.state = 'completed'
+            WHERE f.kind IN ('audio', 'video') AND f.processing_state = 'available'
+                AND v.file_variants_files_id = f.id AND v.profile_version = f.profile_version
+                AND v.kind = 'playback' AND v.state = 'ready' AND v.ready_at IS NOT NULL
+                AND v.location_removed IS TRUE
+                AND (v.duration IS NULL OR (v.duration > 0 AND v.duration <> 'NaN'::numeric))
+                AND (@mediaBucket IS NULL OR o.bucket = @mediaBucket)
+                AND o.version_id ~ '[^[:space:]]' AND o.version_id <> 'null' AND octet_length(o.version_id) <= 1024
+                AND octet_length(o.sha256) = 32
+                AND char_length(a.provider_job_id) BETWEEN 1 AND 128 AND a.provider_job_id ~ '^[A-Za-z0-9_-]+$'
+                AND a.output_prefix = 'submissions/transcode-output/' || f.id || '/' || replace(a.request_key::text, '-', '') || '/'
+                AND NOT EXISTS (
+                    SELECT 1 FROM scrapbook.processing_attempts AS newer
+                    WHERE newer.processing_attempts_processing_jobs_id = j.id AND newer.number > a.number
+                )
+                AND (
+                    (f.kind = 'audio' AND v.media_type = 'audio/mp4' AND v.container = 'm4a' AND v.audio_codec = 'aac'
+                        AND v.video_codec IS NULL AND v.width IS NULL AND v.height IS NULL AND v.frame_rate_numerator IS NULL
+                        AND o.object_key = a.output_prefix || 'playback.m4a')
+                    OR (f.kind = 'video' AND v.media_type = 'video/mp4' AND v.container = 'mp4' AND v.video_codec = 'h264'
+                        AND (v.audio_codec IS NULL OR v.audio_codec = 'aac')
+                        AND v.width > 0 AND v.height > 0 AND v.frame_rate_numerator > 0
+                        AND o.object_key = a.output_prefix || 'playback.mp4')
+                )
+        ) AS playback ON TRUE
         ORDER BY item.received_at, item.record_id, item.position
         """;
 
