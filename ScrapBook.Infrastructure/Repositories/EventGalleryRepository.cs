@@ -8,7 +8,7 @@ using ScrapBook.Infrastructure.Persistence;
 
 namespace ScrapBook.Infrastructure.Repositories;
 
-public sealed class EventGalleryRepository(ScrapBookDbContext context) : IEventGalleryRepository
+public sealed class EventGalleryRepository(ScrapBookDbContext context, string? mediaBucket = null) : IEventGalleryRepository
 {
     private const string EligibleRecord = """
         r.records_events_id = @eventId
@@ -25,18 +25,15 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context) : IEventG
             r.category AS "Category", r.format AS "MediaType", item.received_at AS "ReceivedAt",
             r.sender_name AS "SenderName", r.caption AS "Caption", item.message AS "Text",
             f.processing_state AS "ProcessingState",
-            COALESCE(ready.image, FALSE) AS "HasImage", COALESCE(ready.thumbnail, FALSE) AS "HasThumbnail",
+            pair.photo_bucket IS NOT NULL AS "HasImage", pair.photo_bucket IS NOT NULL AS "HasThumbnail",
             COALESCE(ready.playback, FALSE) AS "HasPlayback", ready.duration AS "DurationSeconds",
-            CASE WHEN ready.photo_count = 2 AND ready.photo_attempts = 1 AND ready.photo_buckets = 1
-                THEN ready.photo_bucket END AS "PhotoBucket",
-            ready.image_key AS "ImageObjectKey", ready.image_version AS "ImageVersionId",
-            ready.thumbnail_key AS "ThumbnailObjectKey", ready.thumbnail_version AS "ThumbnailVersionId"
+            pair.photo_bucket AS "PhotoBucket", pair.image_key AS "ImageObjectKey", pair.image_version AS "ImageVersionId",
+            pair.thumbnail_key AS "ThumbnailObjectKey", pair.thumbnail_version AS "ThumbnailVersionId"
         FROM selected_items AS item
         JOIN scrapbook.records AS r ON r.id = item.record_id
         LEFT JOIN scrapbook.files AS f ON f.id = item.file_id
         LEFT JOIN LATERAL (
-            SELECT bool_or(v.kind = 'image') AS image, bool_or(v.kind = 'thumbnail') AS thumbnail,
-                bool_or(v.kind = 'playback') AS playback, max(v.duration) FILTER (WHERE v.kind = 'playback') AS duration,
+            SELECT bool_or(v.kind = 'playback') AS playback, max(v.duration) FILTER (WHERE v.kind = 'playback') AS duration,
                 count(*) FILTER (WHERE photo.approved) AS photo_count,
                 count(DISTINCT a.id) FILTER (WHERE photo.approved) AS photo_attempts,
                 count(DISTINCT o.bucket) FILTER (WHERE photo.approved) AS photo_buckets,
@@ -58,6 +55,7 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context) : IEventG
                     AND a.output_prefix = 'submissions/derived/' || f.id || '/' || replace(a.request_key::text, '-', '') || '/'
                     AND o.object_key = a.output_prefix || v.kind || '.jpg'
                     AND octet_length(o.version_id) <= 1024
+                    AND (@mediaBucket IS NULL OR o.bucket = @mediaBucket)
                     AND NOT EXISTS (
                         SELECT 1 FROM scrapbook.processing_attempts AS newer
                         WHERE newer.processing_attempts_processing_jobs_id = j.id AND newer.number > a.number
@@ -68,13 +66,20 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context) : IEventG
                 AND v.media_type IS NOT NULL AND nullif(btrim(o.version_id), '') IS NOT NULL AND o.version_id <> 'null'
                 AND (f.kind = 'photo' AND v.kind IN ('image', 'thumbnail') OR f.kind <> 'photo' AND v.kind = 'playback')
         ) AS ready ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT ready.photo_bucket, ready.image_key, ready.image_version, ready.thumbnail_key, ready.thumbnail_version
+            WHERE ready.photo_count = 2 AND ready.photo_attempts = 1 AND ready.photo_buckets = 1
+        ) AS pair ON TRUE
         ORDER BY item.received_at, item.record_id, item.position
         """;
 
     public async Task<IReadOnlyList<GalleryItemModel>> ListAsync(
         long eventId, string? category, GalleryCursorModel? after, int limit, CancellationToken cancellationToken)
     {
-        var parameters = new List<object> { new NpgsqlParameter("eventId", eventId), new NpgsqlParameter("limit", limit) };
+        var parameters = new List<object>
+        {
+            new NpgsqlParameter("eventId", eventId), new NpgsqlParameter("limit", limit), MediaBucketParameter()
+        };
         var categoryPredicate = string.Empty;
         if (category is not null)
         {
@@ -127,9 +132,12 @@ public sealed class EventGalleryRepository(ScrapBookDbContext context) : IEventG
         var rows = await ReadAsync($"""
             WITH selected_items AS MATERIALIZED ({item})
             {ItemProjection}
-            """, [new NpgsqlParameter("eventId", eventId), new NpgsqlParameter("itemId", itemId)], cancellationToken);
+            """, [new NpgsqlParameter("eventId", eventId), new NpgsqlParameter("itemId", itemId), MediaBucketParameter()], cancellationToken);
         return rows.SingleOrDefault();
     }
+
+    private NpgsqlParameter MediaBucketParameter() =>
+        new("mediaBucket", NpgsqlDbType.Varchar) { Value = (object?)mediaBucket ?? DBNull.Value };
 
     private async Task<List<GalleryItemModel>> ReadAsync(string sql, object[] parameters, CancellationToken cancellationToken)
     {

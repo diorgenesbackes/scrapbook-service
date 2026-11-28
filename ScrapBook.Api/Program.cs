@@ -136,7 +136,8 @@ if (galleryMedia is not null)
         galleryMedia.Origin, galleryMedia.Bucket, galleryMedia.KeyPairId, galleryMedia.PrivateKey));
 }
 builder.Services.AddScoped<IEventRepository, EventRepository>();
-builder.Services.AddScoped<IEventGalleryRepository, EventGalleryRepository>();
+builder.Services.AddScoped<IEventGalleryRepository>(services =>
+    new EventGalleryRepository(services.GetRequiredService<ScrapBookDbContext>(), galleryMedia?.Bucket));
 builder.Services.AddScoped<IEventWriteRepository, EventWriteRepository>();
 builder.Services.AddScoped<IInvitationRepository, InvitationRepository>();
 builder.Services.AddScoped<ISubmissionRepository, SubmissionRepository>();
