@@ -70,6 +70,7 @@ PhotoSubmissionsOptions photoSubmissions;
 EventStructuralLockOptions eventStructuralLock;
 MediaProcessingOptions mediaProcessing;
 MediaAudioProcessingOptions mediaAudioProcessing;
+GalleryMediaOptions? galleryMedia;
 try
 {
     database = DatabaseOptions.FromConfiguration(builder.Configuration);
@@ -83,6 +84,7 @@ try
         photoSubmissions, eventStructuralLock);
     mediaAudioProcessing = MediaAudioProcessingOptions.FromConfiguration(builder.Configuration, builder.Environment.IsDevelopment(),
         photoSubmissions, mediaProcessing, eventStructuralLock);
+    galleryMedia = GalleryMediaOptions.FromConfiguration(builder.Configuration, builder.Environment.IsDevelopment());
     var isContainer = string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"),
         "true", StringComparison.OrdinalIgnoreCase);
     identity = DevelopmentIdentityOptions.FromConfiguration(builder.Configuration, builder.Environment.IsDevelopment(), isContainer);
@@ -128,6 +130,11 @@ builder.Services.AddScoped<IPostgresReadinessProbe, EfPostgresReadinessProbe>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IEventCursorCodec, EventCursorCodec>();
 builder.Services.AddSingleton<IGalleryCursorCodec, GalleryCursorCodec>();
+if (galleryMedia is not null)
+{
+    builder.Services.AddSingleton<IGalleryMediaSigner>(_ => new CloudFrontGalleryMediaSigner(
+        galleryMedia.Origin, galleryMedia.Bucket, galleryMedia.KeyPairId, galleryMedia.PrivateKey));
+}
 builder.Services.AddScoped<IEventRepository, EventRepository>();
 builder.Services.AddScoped<IEventGalleryRepository, EventGalleryRepository>();
 builder.Services.AddScoped<IEventWriteRepository, EventWriteRepository>();

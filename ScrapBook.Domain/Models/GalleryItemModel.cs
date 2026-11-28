@@ -14,4 +14,11 @@ public sealed record GalleryItemModel(
     bool HasImage,
     bool HasThumbnail,
     bool HasPlayback,
-    decimal? DurationSeconds);
+    decimal? DurationSeconds)
+{
+    public string? PhotoBucket { get; init; }
+    public string? ImageObjectKey { get; init; }
+    public string? ImageVersionId { get; init; }
+    public string? ThumbnailObjectKey { get; init; }
+    public string? ThumbnailVersionId { get; init; }
+}
