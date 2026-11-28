@@ -177,8 +177,11 @@ public sealed class EventGalleryService(
     private Task<GalleryMediaAccessResponse?> SignPhotoAsync(
         GalleryItemModel row, string variant, CancellationToken cancellationToken)
     {
-        if (row is not { PhotoBucket: { } bucket, ImageObjectKey: { } image, ImageVersionId: { } imageVersion,
-            ThumbnailObjectKey: { } thumbnail, ThumbnailVersionId: { } thumbnailVersion })
+        if (row is not
+            {
+                PhotoBucket: { } bucket, ImageObjectKey: { } image, ImageVersionId: { } imageVersion,
+                ThumbnailObjectKey: { } thumbnail, ThumbnailVersionId: { } thumbnailVersion
+            })
         {
             return Task.FromResult<GalleryMediaAccessResponse?>(null);
         }
@@ -204,8 +207,11 @@ public sealed class EventGalleryService(
 
     private static GalleryMediaObjectModel? PlaybackObject(GalleryItemModel row)
     {
-        if (row is not { PlaybackBucket: { Length: > 0 } bucket, PlaybackObjectKey: { Length: > 0 } key,
-            PlaybackVersionId: { } version }
+        if (row is not
+            {
+                PlaybackBucket: { Length: > 0 } bucket, PlaybackObjectKey: { Length: > 0 } key,
+                PlaybackVersionId: { } version
+            }
             || !MediaConfirmationService.IsVersioned(version)
             || row is not ({ MediaType: "audio", PlaybackContentType: "audio/mp4" }
                 or { MediaType: "video", PlaybackContentType: "video/mp4" }))
