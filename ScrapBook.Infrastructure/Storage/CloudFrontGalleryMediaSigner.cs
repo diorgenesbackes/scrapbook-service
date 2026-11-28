@@ -11,14 +11,15 @@ namespace ScrapBook.Infrastructure.Storage;
 public sealed class CloudFrontGalleryMediaSigner(string origin, string bucket, string keyPairId, RSA privateKey)
     : IGalleryMediaSigner, IDisposable
 {
-    private static readonly Regex PhotoKey = new(@"\Asubmissions/derived/[1-9][0-9]*/[0-9a-f]{32}/(image|thumbnail)\.jpg\z",
+    private static readonly Regex VariantKey = new(
+        @"\Asubmissions/(?:derived/[1-9][0-9]*/[0-9a-f]{32}/(?:image|thumbnail)\.jpg|transcode-output/[1-9][0-9]{0,18}/[0-9a-f]{32}/playback\.(?:m4a|mp4))\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private readonly SemaphoreSlim signing = new(1, 1);
 
     public async Task<string?> SignAsync(GalleryMediaObjectModel media, DateTimeOffset expiresAt, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (media.Bucket != bucket || !PhotoKey.IsMatch(media.ObjectKey) || string.IsNullOrWhiteSpace(media.VersionId)
+        if (media.Bucket != bucket || !VariantKey.IsMatch(media.ObjectKey) || string.IsNullOrWhiteSpace(media.VersionId)
             || media.VersionId == "null" || Encoding.UTF8.GetByteCount(media.VersionId) > 1024)
         {
             return null;
