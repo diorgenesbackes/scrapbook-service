@@ -114,6 +114,11 @@ if (ui.Origin is { } origin)
 }
 
 var protection = builder.Services.AddDataProtection();
+var protectionApplicationName = builder.Configuration["DataProtection:ApplicationName"];
+if (!string.IsNullOrWhiteSpace(protectionApplicationName))
+{
+    protection.SetApplicationName(protectionApplicationName);
+}
 if (builder.Configuration["DataProtection:KeyPath"] is { Length: > 0 } keyPath)
 {
     protection.PersistKeysToFileSystem(new DirectoryInfo(keyPath));
